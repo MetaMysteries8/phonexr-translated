@@ -185,20 +185,39 @@ object JoyConButtons {
             deadzone(event.getAxisValue(rightX)),
             deadzone(-event.getAxisValue(rightY))
         )
-        trigger(0, event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE))
-        trigger(1, event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS))
+        trigger(0, triggerValue(event, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE))
+        trigger(1, triggerValue(event, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS))
         return true
     }
 
-    /** An analogue trigger counts as pressed once it is past half way. */
-    private fun trigger(slot: Int, primary: Float, secondary: Float) {
-        val pulled = maxOf(primary, secondary) > .5f
+    /**
+     * Controllers use both 0..1 and -1..1 trigger ranges. Normalize the advertised range before
+     * combining modern L/R trigger axes with the legacy brake/gas fallback.
+     */
+    private fun triggerValue(event: MotionEvent, primaryAxis: Int, fallbackAxis: Int): Float {
+        fun value(axis: Int): Float {
+            val range = event.device?.getMotionRange(axis) ?: return 0f
+            return normalizeTrigger(event.getAxisValue(axis), range.min, range.max)
+        }
+        return maxOf(value(primaryAxis), value(fallbackAxis))
+    }
+
+    /** Use separate press/release thresholds so noisy analogue triggers cannot chatter. */
+    private fun trigger(slot: Int, value: Float) {
         while (true) {
             val current = masks.get(slot)
+            val pulled = triggerPressed(current and TRIGGER != 0, value)
             val next = if (pulled) current or TRIGGER else current and TRIGGER.inv()
             if (masks.compareAndSet(slot, current, next)) break
         }
     }
+
+    internal fun normalizeTrigger(value: Float, min: Float, max: Float): Float =
+        if (max > min) ((value - min) / (max - min)).coerceIn(0f, 1f)
+        else value.coerceIn(0f, 1f)
+
+    internal fun triggerPressed(wasPressed: Boolean, value: Float): Boolean =
+        if (wasPressed) value >= .40f else value >= .55f
 
     private fun deadzone(value: Float): Float {
         val limited = value.coerceIn(-1f, 1f)
