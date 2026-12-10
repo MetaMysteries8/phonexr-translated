@@ -166,7 +166,7 @@ object JoyConButtons {
         }
         // Sideways: the stick's own up is the player's left on the left Joy-Con, right on the right one.
         val turn = if (left) 1f else -1f
-        val stick = floatArrayOf(deadzone(-rawY * turn), deadzone(rawX * turn))
+        val stick = stickWithDeadzone(-rawY * turn, rawX * turn)
         if (left) leftStick = stick else rightStick = stick
         return true
     }
@@ -176,14 +176,14 @@ object JoyConButtons {
      * Many pads (DualShock above all) only report their triggers as axes, so those become presses.
      */
     private fun onGamepadMotion(event: MotionEvent): Boolean {
-        leftStick = floatArrayOf(
-            deadzone(event.getAxisValue(MotionEvent.AXIS_X)),
-            deadzone(-event.getAxisValue(MotionEvent.AXIS_Y))
+        leftStick = stickWithDeadzone(
+            event.getAxisValue(MotionEvent.AXIS_X),
+            -event.getAxisValue(MotionEvent.AXIS_Y)
         )
         val (rightX, rightY) = rightStickAxes { event.device?.getMotionRange(it) != null }
-        rightStick = floatArrayOf(
-            deadzone(event.getAxisValue(rightX)),
-            deadzone(-event.getAxisValue(rightY))
+        rightStick = stickWithDeadzone(
+            event.getAxisValue(rightX),
+            -event.getAxisValue(rightY)
         )
         trigger(0, triggerValue(event, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE))
         trigger(1, triggerValue(event, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS))
@@ -219,9 +219,21 @@ object JoyConButtons {
     internal fun triggerPressed(wasPressed: Boolean, value: Float): Boolean =
         if (wasPressed) value >= .40f else value >= .55f
 
-    private fun deadzone(value: Float): Float {
-        val limited = value.coerceIn(-1f, 1f)
-        return if (kotlin.math.abs(limited) < .12f) 0f else limited
+    /**
+     * Apply one circular deadzone to a stick, then rescale the remaining travel back to 0..1.
+     * This preserves direction, avoids square diagonal response, and removes the old 0-to-12% jump.
+     */
+    internal fun stickWithDeadzone(x: Float, y: Float, deadzone: Float = .12f): FloatArray {
+        val limitedX = x.coerceIn(-1f, 1f)
+        val limitedY = y.coerceIn(-1f, 1f)
+        val magnitude = kotlin.math.sqrt(limitedX * limitedX + limitedY * limitedY)
+        val threshold = deadzone.coerceIn(0f, .99f)
+        if (magnitude <= threshold || magnitude == 0f) return floatArrayOf(0f, 0f)
+
+        val scaledMagnitude = ((magnitude.coerceAtMost(1f) - threshold) / (1f - threshold))
+            .coerceIn(0f, 1f)
+        val scale = scaledMagnitude / magnitude
+        return floatArrayOf(limitedX * scale, limitedY * scale)
     }
 
     /** Standard Android pads use Z/RZ; some drivers expose the second stick as RX/RY. */

@@ -28,4 +28,26 @@ class JoyConButtonsTest {
         assertEquals(false, JoyConButtons.triggerPressed(true, .39f))
     }
 
+    @Test fun radialDeadzoneCentersSmallStickNoise() {
+        val stick = JoyConButtons.stickWithDeadzone(.08f, -.08f)
+        assertEquals(0f, stick[0], .0001f)
+        assertEquals(0f, stick[1], .0001f)
+    }
+
+    @Test fun radialDeadzoneRescalesRemainingTravelSmoothly() {
+        val threshold = JoyConButtons.stickWithDeadzone(.12f, 0f)
+        assertEquals(0f, threshold[0], .0001f)
+        assertEquals(0f, threshold[1], .0001f)
+
+        val half = JoyConButtons.stickWithDeadzone(.56f, 0f)
+        assertEquals(.5f, half[0], .0001f)
+        assertEquals(0f, half[1], .0001f)
+    }
+
+    @Test fun radialDeadzonePreservesDiagonalDirectionAndCircularLimit() {
+        val stick = JoyConButtons.stickWithDeadzone(1f, 1f)
+        assertEquals(stick[0], stick[1], .0001f)
+        assertEquals(1f, kotlin.math.sqrt(stick[0] * stick[0] + stick[1] * stick[1]), .0001f)
+    }
+
 }
