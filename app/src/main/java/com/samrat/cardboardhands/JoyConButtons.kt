@@ -26,7 +26,7 @@ object JoyConButtons {
         val stickY: Float
     )
 
-    private val masks = AtomicIntegerArray(2)
+    private val buttonState = ButtonState()
     private val rawMasks = AtomicIntegerArray(2)
     // Motion events and tracking frames arrive on different threads. Publish each axis pair together.
     @Volatile private var leftStick = floatArrayOf(0f, 0f)
@@ -35,14 +35,14 @@ object JoyConButtons {
     /** While set, key presses are reported here instead of being turned into VR buttons. */
     @Volatile private var learner: ((keyCode: Int, left: Boolean) -> Unit)? = null
 
-    fun mask(left: Boolean): Int = masks.get(if (left) 0 else 1)
+    fun mask(left: Boolean): Int = buttonState.mask(if (left) 0 else 1)
 
     fun stick(left: Boolean): FloatArray = if (left) leftStick else rightStick
 
     fun live(left: Boolean): Live {
         val slot = if (left) 0 else 1
         val stick = stick(left)
-        return Live(connected(left), masks.get(slot), rawMasks.get(slot), stick[0], stick[1])
+        return Live(connected(left), buttonState.mask(slot), rawMasks.get(slot), stick[0], stick[1])
     }
 
     fun apply(state: Settings.State) {
@@ -138,11 +138,7 @@ object JoyConButtons {
         val bit = bindings[event.keyCode]?.bit ?: return true
         if (bit == 0) return true
         val pressed = event.action != KeyEvent.ACTION_UP
-        while (true) {
-            val current = masks.get(slot)
-            val next = if (pressed) current or bit else current and bit.inv()
-            if (masks.compareAndSet(slot, current, next)) break
-        }
+        buttonState.key(slot, bit, pressed)
         return true
     }
 
@@ -185,8 +181,8 @@ object JoyConButtons {
             event.getAxisValue(rightX),
             -event.getAxisValue(rightY)
         )
-        trigger(0, triggerValue(event, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE))
-        trigger(1, triggerValue(event, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS))
+        buttonState.axisTrigger(0, triggerValue(event, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE))
+        buttonState.axisTrigger(1, triggerValue(event, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS))
         return true
     }
 
@@ -202,13 +198,39 @@ object JoyConButtons {
         return maxOf(value(primaryAxis), value(fallbackAxis))
     }
 
-    /** Use separate press/release thresholds so noisy analogue triggers cannot chatter. */
-    private fun trigger(slot: Int, value: Float) {
-        while (true) {
-            val current = masks.get(slot)
-            val pulled = triggerPressed(current and TRIGGER != 0, value)
-            val next = if (pulled) current or TRIGGER else current and TRIGGER.inv()
-            if (masks.compareAndSet(slot, current, next)) break
+    /**
+     * Keep key and analogue trigger state independent. Store both in one atomic value per hand
+     * so readers see a single snapshot, and translate the private axis bit only when publishing.
+     */
+    internal class ButtonState {
+        private val state = AtomicIntegerArray(2)
+
+        fun mask(slot: Int): Int {
+            val current = state.get(slot)
+            val trigger = if (current and AXIS_TRIGGER != 0) TRIGGER else 0
+            return (current and AXIS_TRIGGER.inv()) or trigger
+        }
+
+        fun key(slot: Int, bit: Int, pressed: Boolean) = update(slot, bit) { pressed }
+
+        fun axisTrigger(slot: Int, value: Float) =
+            update(slot, AXIS_TRIGGER) { wasPressed -> triggerPressed(wasPressed, value) }
+
+        private inline fun update(slot: Int, bit: Int, pressed: (Boolean) -> Boolean) {
+            while (true) {
+                val current = state.get(slot)
+                val next = if (pressed(current and bit != 0)) current or bit else current and bit.inv()
+                if (state.compareAndSet(slot, current, next)) return
+            }
+        }
+
+        fun clear() {
+            state.set(0, 0)
+            state.set(1, 0)
+        }
+
+        private companion object {
+            const val AXIS_TRIGGER = 1 shl 30
         }
     }
 
@@ -244,8 +266,7 @@ object JoyConButtons {
     }
 
     fun clear() {
-        masks.set(0, 0)
-        masks.set(1, 0)
+        buttonState.clear()
         rawMasks.set(0, 0)
         rawMasks.set(1, 0)
         leftStick = floatArrayOf(0f, 0f)
